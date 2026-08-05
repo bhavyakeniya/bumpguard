@@ -35,10 +35,11 @@ Early development — building in public.
 
 - [x] Version resolution, GitHub release fetch, stability age gate
 - [x] Changelog breaking-change extraction (display-only)
-- [ ] Rule packs (`metric_removed`, `flag_renamed`, …) with Prometheus 3.0 pack
-- [ ] Grafana impact check: PromQL extraction from dashboards + alert rules
+- [x] Rule packs (`metric_removed`, `flag_renamed`, …) with a curated Prometheus 3.0 pack
+- [x] Grafana impact check: PromQL from dashboards, template variables & alert rules, parsed with Prometheus's own parser (textual fallback for queries the new grammar rejects)
+- [x] Verdicts with CI-friendly exit codes: 0 CLEAR, 1 BLOCKED, 2 error
 - [ ] Manifest/flag impact check
-- [ ] `--json`, verdicts, exit codes
+- [ ] `--json` output
 - [ ] v0.1.0
 
 ## Install
