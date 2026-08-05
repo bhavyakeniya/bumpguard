@@ -1,0 +1,71 @@
+# Breaking changes introduced by Prometheus 3.0.
+# Source: https://prometheus.io/docs/prometheus/latest/migration/
+product: prometheus
+version: 3.0.0
+breaking:
+  - kind: function_renamed
+    from: holt_winters
+    to: double_exponential_smoothing
+    check: grafana_usage
+    note: Renamed and moved behind the experimental-promql-functions feature flag.
+    ref: https://github.com/prometheus/prometheus/pull/14930
+
+  - kind: flag_removed
+    names:
+      - --storage.tsdb.retention
+      - --storage.tsdb.allow-overlapping-blocks
+      - --alertmanager.timeout
+    check: manifest_args
+    note: Use --storage.tsdb.retention.time; the other two are removed outright.
+    ref: https://github.com/prometheus/prometheus/pull/14640
+
+  - kind: flag_removed
+    names:
+      - --enable-feature=agent
+      - --enable-feature=auto-gomaxprocs
+      - --enable-feature=auto-gomemlimit
+      - --enable-feature=no-default-scrape-port
+      - --enable-feature=new-service-discovery-manager
+      - --enable-feature=remote-write-receiver
+      - --enable-feature=otlp-write-receiver
+      - --enable-feature=expand-external-labels
+      - --enable-feature=promql-at-modifier
+      - --enable-feature=promql-negative-offset
+      - --enable-feature=utf8-names
+    check: manifest_args
+    note: >
+      Graduated or removed feature flags. Agent mode is now --agent; remote
+      write receiver is --web.enable-remote-write-receiver; OTLP receiver is
+      --web.enable-otlp-receiver; the rest are default behavior.
+    ref: https://prometheus.io/docs/prometheus/latest/migration/
+
+  - kind: flag_renamed
+    from: scrape_classic_histograms
+    to: always_scrape_classic_histograms
+    check: manifest_args
+    note: Scrape config field renamed.
+    ref: https://github.com/prometheus/prometheus/pull/15178
+
+  - kind: behavior_change
+    check: none
+    note: >
+      Range selectors and lookback delta are now left-open: a sample exactly
+      on the lower time bound is excluded. Subqueries and rate calculations
+      can return slightly different results.
+    ref: https://github.com/prometheus/prometheus/pull/13904
+
+  - kind: behavior_change
+    check: none
+    note: >
+      "le" and "quantile" label values are normalized on ingestion (e.g.
+      le="1" becomes le="1.0"). Dashboards or alerts matching on exact
+      le/quantile values may silently match nothing.
+    ref: https://github.com/prometheus/prometheus/pull/15164
+
+  - kind: behavior_change
+    check: none
+    note: >
+      Scrape fallback to the Prometheus text format on invalid/missing
+      Content-Type is removed; such scrapes now fail. Set
+      fallback_scrape_protocol if you scrape non-compliant targets.
+    ref: https://github.com/prometheus/prometheus/pull/15136
