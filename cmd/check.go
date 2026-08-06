@@ -13,6 +13,7 @@ import (
 	"github.com/bhavyakeniya/bumpguard/internal/changelog"
 	"github.com/bhavyakeniya/bumpguard/internal/grafana"
 	"github.com/bhavyakeniya/bumpguard/internal/impact"
+	"github.com/bhavyakeniya/bumpguard/internal/report"
 	"github.com/bhavyakeniya/bumpguard/internal/rules"
 	"github.com/bhavyakeniya/bumpguard/internal/target"
 )
@@ -25,7 +26,9 @@ var (
 	flagGrafanaURL    string
 	flagGrafanaToken  string
 	flagRulesDir      string
+	flagManifests     []string
 	flagChangelog     bool
+	flagJSON          bool
 )
 
 // products maps the check argument to its GitHub releases source.
@@ -62,71 +65,116 @@ var checkCmd = &cobra.Command{
 			return err
 		}
 
-		age := now.Sub(picked.PublishedAt).Truncate(24*time.Hour) / (24 * time.Hour)
-		fmt.Printf("Current: %s   Target: %s (released %dd ago — passes %s stability gate)\n",
-			current, picked.TagName, age, flagMinReleaseAge)
-
 		packs, err := rules.Load(args[0], flagRulesDir)
 		if err != nil {
 			return err
 		}
 		pathRules := rules.ForPath(packs, current, picked.TagName)
 
-		blocked := false
+		rep := &report.Report{
+			Product:           args[0],
+			Current:           current,
+			Target:            picked.TagName,
+			TargetPublishedAt: picked.PublishedAt,
+			MinReleaseAge:     flagMinReleaseAge,
+			ManifestsChecked:  len(flagManifests),
+			Verdict:           report.Clear,
+		}
+		for _, r := range pathRules {
+			if r.Check == rules.CheckNone && r.Note != "" {
+				rep.Review = append(rep.Review, report.Review{Version: r.Version, Note: strings.TrimSpace(r.Note), Ref: r.Ref})
+			}
+		}
+
+		var grafanaFindings, manifestFindings []impact.Finding
 		if flagGrafanaURL != "" {
 			gc := &grafana.Client{BaseURL: strings.TrimRight(flagGrafanaURL, "/"), Token: flagGrafanaToken}
 			queries, err := gc.Queries(ctx)
 			if err != nil {
 				return err
 			}
-			findings, skipped := impact.Grafana(pathRules, queries)
-			fmt.Printf("\nGrafana impact (%d of %d queries parsed", len(queries)-len(skipped), len(queries))
-			if len(skipped) > 0 {
-				fmt.Printf("; %d matched by text scan only", len(skipped))
+			var skipped []grafana.Query
+			grafanaFindings, skipped = impact.Grafana(pathRules, queries)
+			rep.GrafanaChecked = true
+			rep.QueriesTotal = len(queries)
+			rep.QueriesParsed = len(queries) - len(skipped)
+			rep.Add(grafanaFindings)
+		}
+		if len(flagManifests) > 0 {
+			manifestFindings, err = impact.Manifests(pathRules, flagManifests)
+			if err != nil {
+				return err
 			}
-			fmt.Println("):")
-			if len(findings) == 0 {
-				fmt.Println("  ✓ no dashboard or alert rule uses anything this upgrade breaks")
-			}
-			for _, f := range findings {
-				blocked = true
-				fmt.Printf("  ✗ BLOCKED  %s\n", f.Describe())
-				for _, u := range f.UsedBy {
-					fmt.Printf("             → %s\n", u)
-				}
-				if f.Rule.Note != "" {
-					fmt.Printf("             note: %s\n", f.Rule.Note)
-				}
-			}
-		} else if hasCheck(pathRules, rules.CheckGrafanaUsage) {
-			fmt.Println("\n⚠ this upgrade has Grafana-checkable breaking changes — pass --grafana-url to verify them")
+			rep.Add(manifestFindings)
 		}
 
-		printReviewItems(pathRules)
-		printChangelog(releases, current, picked.TagName)
-
-		if blocked {
-			fmt.Println("\nVerdict: BLOCKED — fix the findings above first. The merge is yours either way.")
+		if flagJSON {
+			b, err := rep.JSON()
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+		} else {
+			printHuman(rep, pathRules, grafanaFindings, manifestFindings, releases, now)
+		}
+		if rep.Verdict == report.Blocked {
 			os.Exit(1)
 		}
-		fmt.Println("\nVerdict: CLEAR — no automated check found breakage. Review the ⚠ items and merge when ready.")
 		return nil
 	},
 }
 
-func printReviewItems(rr []rules.Rule) {
-	var notes []rules.Rule
-	for _, r := range rr {
-		if r.Check == rules.CheckNone && r.Note != "" {
-			notes = append(notes, r)
+func printHuman(rep *report.Report, pathRules []rules.Rule, grafanaFindings, manifestFindings []impact.Finding, releases []target.Release, now time.Time) {
+	age := now.Sub(rep.TargetPublishedAt).Truncate(24*time.Hour) / (24 * time.Hour)
+	fmt.Printf("Current: %s   Target: %s (released %dd ago — passes %s stability gate)\n",
+		rep.Current, rep.Target, age, rep.MinReleaseAge)
+
+	if rep.GrafanaChecked {
+		fmt.Printf("\nGrafana impact (%d of %d queries parsed", rep.QueriesParsed, rep.QueriesTotal)
+		if rep.QueriesParsed < rep.QueriesTotal {
+			fmt.Printf("; %d matched by text scan only", rep.QueriesTotal-rep.QueriesParsed)
+		}
+		fmt.Println("):")
+		printFindings(grafanaFindings)
+	} else if hasCheck(pathRules, rules.CheckGrafanaUsage) {
+		fmt.Println("\n⚠ this upgrade has Grafana-checkable breaking changes — pass --grafana-url to verify them")
+	}
+
+	if rep.ManifestsChecked > 0 {
+		fmt.Printf("\nManifest impact (%d file(s) scanned):\n", rep.ManifestsChecked)
+		printFindings(manifestFindings)
+	} else if hasCheck(pathRules, rules.CheckManifestArgs) {
+		fmt.Println("\n⚠ this upgrade removes or renames flags — pass --manifest <file> to check yours")
+	}
+
+	if len(rep.Review) > 0 {
+		fmt.Println("\nBehavior changes needing human review:")
+		for _, r := range rep.Review {
+			fmt.Printf("  ⚠ %s  %s\n", r.Version, r.Note)
 		}
 	}
-	if len(notes) == 0 {
+	printChangelog(releases, rep.Current, rep.Target)
+
+	if rep.Verdict == report.Blocked {
+		fmt.Println("\nVerdict: BLOCKED — fix the findings above first. The merge is yours either way.")
+	} else {
+		fmt.Println("\nVerdict: CLEAR — no automated check found breakage. Review the ⚠ items and merge when ready.")
+	}
+}
+
+func printFindings(ff []impact.Finding) {
+	if len(ff) == 0 {
+		fmt.Println("  ✓ nothing you use is broken by this upgrade")
 		return
 	}
-	fmt.Println("\nBehavior changes needing human review:")
-	for _, r := range notes {
-		fmt.Printf("  ⚠ %s  %s\n", r.Version, strings.TrimSpace(r.Note))
+	for _, f := range ff {
+		fmt.Printf("  ✗ BLOCKED  %s\n", f.Describe())
+		for _, u := range f.UsedBy {
+			fmt.Printf("             → %s\n", u)
+		}
+		if f.Rule.Note != "" {
+			fmt.Printf("             note: %s\n", strings.TrimSpace(f.Rule.Note))
+		}
 	}
 }
 
@@ -159,8 +207,10 @@ func init() {
 	checkCmd.Flags().StringVar(&flagMinReleaseAge, "min-release-age", "14d", "how long a release must have been out before it is considered stable (e.g. 14d, 72h)")
 	checkCmd.Flags().StringVar(&flagGrafanaURL, "grafana-url", "", "Grafana base URL — enables the dashboard/alert impact check")
 	checkCmd.Flags().StringVar(&flagGrafanaToken, "grafana-token", os.Getenv("GRAFANA_TOKEN"), "Grafana service account token (defaults to $GRAFANA_TOKEN)")
+	checkCmd.Flags().StringArrayVar(&flagManifests, "manifest", nil, "manifest/config file to scan for removed or renamed flags (repeatable)")
 	checkCmd.Flags().StringVar(&flagRulesDir, "rules-dir", "", "directory with additional rule pack *.yaml files")
 	checkCmd.Flags().BoolVar(&flagChangelog, "changelog", false, "print full changelog sections instead of a summary")
+	checkCmd.Flags().BoolVar(&flagJSON, "json", false, "emit a JSON report instead of human output")
 	rootCmd.AddCommand(checkCmd)
 }
 
