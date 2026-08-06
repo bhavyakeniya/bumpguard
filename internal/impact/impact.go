@@ -93,6 +93,10 @@ func (f Finding) Describe() string {
 		s = fmt.Sprintf("metric %s renamed to %s in %s", f.Subject, f.Rule.To, f.Rule.Version)
 	case rules.FunctionRenamed:
 		s = fmt.Sprintf("function %s() renamed to %s() in %s", f.Subject, f.Rule.To, f.Rule.Version)
+	case rules.FlagRemoved:
+		s = fmt.Sprintf("flag %s removed in %s", f.Subject, f.Rule.Version)
+	case rules.FlagRenamed:
+		s = fmt.Sprintf("%s renamed to %s in %s", f.Subject, f.Rule.To, f.Rule.Version)
 	default:
 		s = fmt.Sprintf("%s: %s (%s)", f.Rule.Kind, f.Subject, f.Rule.Version)
 	}
